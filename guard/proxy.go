@@ -258,11 +258,29 @@ func (g *Guard) status(w http.ResponseWriter, r *http.Request) {
 	case !g.lem.Ready(r.Context()):
 		state = "starting"
 	}
-	st := map[string]any{"state": state, "loaded": g.arb.Snapshot(r.Context())}
+	st := map[string]any{"state": state, "loaded": g.arb.Snapshot(r.Context()), "busy": g.busy()}
 	if g.syncer != nil {
 		st["sync"] = map[string]any{"complete": g.syncer.Complete(), "missing_backends": nz(g.syncer.Missing.Backends), "missing_models": nz(g.syncer.Missing.Models)}
 	}
 	writeJSON(w, 200, st)
+}
+
+// busy is what the wake proxy (Feature 010) checks before it powers the host down: anything
+// admitted, waiting for admission, or an async job that is not finished yet.
+func (g *Guard) busy() map[string]int {
+	inFlight, waiting := g.arb.Busy()
+	queued, running := 0, 0
+	g.jobsMu.Lock()
+	for _, j := range g.jobs {
+		switch j.State {
+		case "queued":
+			queued++
+		case "running":
+			running++
+		}
+	}
+	g.jobsMu.Unlock()
+	return map[string]int{"in_flight": inFlight, "waiting": waiting, "jobs_queued": queued, "jobs_running": running}
 }
 
 func nz(s []string) []string {

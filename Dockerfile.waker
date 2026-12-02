@@ -1,0 +1,13 @@
+# lemonade-wake (waker/): wake proxy in front of the guard on the on-demand GPU host, see
+# specs/010-on-demand-gpu-power in dmkif/k3s-gitops. Runs on the always-on nodes, so the image is small.
+# Tests run in the build: a failing `go vet` or `go test` fails the image build (also on pull requests).
+FROM docker.io/library/golang:1.26-bookworm@sha256:a688600ca24f8a4d3ca77f95b0dd40704a9fc787c826660eb7ba0b641b8b175d AS build
+WORKDIR /src
+COPY waker/ .
+RUN go vet ./... && go test -race -count=1 ./... \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /waker .
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+COPY --from=build /waker /waker
+USER 65532:65532
+ENTRYPOINT ["/waker"]
