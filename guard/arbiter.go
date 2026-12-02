@@ -29,6 +29,7 @@ type Arbiter struct {
 	total        int
 	batchRunning bool
 	cpuInflight  int
+	waiting      int
 	lastUse      map[string]time.Time
 	draining     bool
 	wake         chan struct{}
@@ -71,10 +72,17 @@ func (a *Arbiter) Acquire(ctx context.Context, cls class, model string) (func(),
 			break
 		}
 		ch := a.wake
+		a.waiting++
 		a.mu.Unlock()
 		select {
 		case <-ch:
+			a.mu.Lock()
+			a.waiting--
+			a.mu.Unlock()
 		case <-ctx.Done():
+			a.mu.Lock()
+			a.waiting--
+			a.mu.Unlock()
 			a.m.reject("wait_limit")
 			return nil, errWaitLimit
 		}
@@ -282,6 +290,13 @@ func (a *Arbiter) Drain(ctx context.Context) error {
 	defer a.opMu.Unlock()
 	a.m.unload("drain")
 	return a.lem.Unload(ctx, "")
+}
+
+// Busy reports admitted requests (GPU and CPU fallback) and requests waiting for admission.
+func (a *Arbiter) Busy() (inFlight, waiting int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.total + a.cpuInflight, a.waiting
 }
 
 func (a *Arbiter) Draining() bool { a.mu.Lock(); defer a.mu.Unlock(); return a.draining }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -568,4 +569,62 @@ func TestRequiredFilesReportedMissing(t *testing.T) {
 	if !s.Once(context.Background()) {
 		t.Fatalf("still missing: %v", s.Missing)
 	}
+}
+
+func busyOf(t *testing.T, e *env) map[string]int {
+	t.Helper()
+	var st struct {
+		Busy map[string]int `json:"busy"`
+	}
+	if err := json.NewDecoder(e.do("GET", "/guard/status", "").Body).Decode(&st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Busy
+}
+
+func waitBusy(t *testing.T, e *env, want map[string]int) {
+	t.Helper()
+	var got map[string]int
+	for i := 0; i < 100; i++ {
+		got = busyOf(t, e)
+		same := true
+		for k, v := range want {
+			if got[k] != v {
+				same = false
+			}
+		}
+		if same {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("busy = %v, want %v", got, want)
+}
+
+// The wake proxy (Feature 010) powers the host down only when everything in busy is 0.
+func TestStatusBusyCountsWaitingAndJobs(t *testing.T) {
+	release := make(chan struct{})
+	e := newEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/audio/generations" {
+			<-release
+		}
+		io.WriteString(w, "ok")
+	})
+	e.g.cfg.MaxWait.Duration = 5 * time.Second
+	waitBusy(t, e, map[string]int{"in_flight": 0, "waiting": 0, "jobs_queued": 0, "jobs_running": 0})
+	if c := e.do("POST", "/guard/jobs/audio", `{"model":"music"}`).StatusCode; c != 202 {
+		t.Fatalf("job 1 = %d", c)
+	}
+	waitBusy(t, e, map[string]int{"in_flight": 1, "jobs_running": 1})
+	if c := e.do("POST", "/guard/jobs/audio", `{"model":"music"}`).StatusCode; c != 202 {
+		t.Fatalf("job 2 = %d", c)
+	}
+	chat := make(chan int, 1)
+	go func() { chat <- e.do("POST", "/v1/chat/completions", `{"model":"qwen"}`).StatusCode }()
+	waitBusy(t, e, map[string]int{"in_flight": 1, "waiting": 2, "jobs_queued": 1, "jobs_running": 1})
+	close(release)
+	if c := <-chat; c != 200 {
+		t.Fatalf("chat = %d", c)
+	}
+	waitBusy(t, e, map[string]int{"in_flight": 0, "waiting": 0, "jobs_queued": 0, "jobs_running": 0})
 }
